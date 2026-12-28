@@ -198,7 +198,7 @@ async function approveClaimedDraft(
 	draft: DraftRow,
 	claimStatus: string,
 	title: string,
-	caption: string,
+	mangaName: string,
 	useFullOverride?: boolean
 ): Promise<void> {
 	const useFull = useFullOverride ?? Boolean(draft.use_full)
@@ -233,9 +233,9 @@ async function approveClaimedDraft(
 		await saveShot(env.DB, env.MANGA_LIST, {
 			id: draft.id,
 			title,
+			mangaName,
 			photoUrl,
 			thumbnailUrl,
-			caption,
 		})
 		shotSaved = true
 
@@ -445,7 +445,7 @@ export async function handleDraftCallback(ctx: Context, env: Env): Promise<void>
 		}
 
 		const caption = `${claimed.draft.suggested_title} #${tag}`
-		await approveClaimedDraft(env, claimed.draft, claimed.claimStatus, claimed.draft.suggested_title, caption, variantOverride)
+		await approveClaimedDraft(env, claimed.draft, claimed.claimStatus, claimed.draft.suggested_title, tag, variantOverride)
 		await ctx.editMessageCaption({
 			caption: `✅ 已入库\n${caption}\nID: ${claimed.draft.id}`,
 			reply_markup: { inline_keyboard: [] },
@@ -566,9 +566,10 @@ export async function handleDraftReply(ctx: Context, env: Env): Promise<void> {
 	}
 
 	const finalTitle = customTitle || claimed.draft.suggested_title
-	const caption = `${finalTitle} #${tagPart}`
+	const mangaName = normalizeTag(tagPart)
+	const caption = `${finalTitle} #${mangaName}`
 
-	await approveClaimedDraft(env, claimed.draft, claimed.claimStatus, finalTitle, caption)
+	await approveClaimedDraft(env, claimed.draft, claimed.claimStatus, finalTitle, mangaName)
 
 	await ctx.api.editMessageCaption(chatId, replyToId, {
 		caption: `✅ 已入库\n${caption}\nID: ${claimed.draft.id}`,

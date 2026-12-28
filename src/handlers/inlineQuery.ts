@@ -1,7 +1,7 @@
 import { InlineQueryResultPhoto } from "grammy/types"
 import { Env } from ".."
 import { Context } from "grammy"
-import { MANGA_LIST_CACHE_KEY } from "../storage"
+import { formatShotCaption, MANGA_LIST_CACHE_KEY } from "../storage"
 
 // Cache expiration time (10 minutes, in milliseconds)
 const CACHE_TTL = 10 * 60 * 1000
@@ -62,7 +62,7 @@ async function fetchMangaList(env: Env): Promise<InlineQueryResultPhoto[]> {
 		type: 'photo' as const,
 		id: entry.id as string,
 		title: entry.title as string,
-		caption: entry.caption as string,
+		caption: formatShotCaption(entry.title as string, (entry.manga_name as string) || ''),
 		photo_url: entry.photo_url as string,
 		thumbnail_url: entry.thumbnail_url as string
 	}))

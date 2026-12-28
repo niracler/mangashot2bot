@@ -11,9 +11,9 @@ const SCHEMA_STATEMENTS = [
 	`CREATE TABLE IF NOT EXISTS mangashot (
 		id VARCHAR(255) PRIMARY KEY,
 		title TEXT NOT NULL,
+		manga_name TEXT NOT NULL,
 		photo_url TEXT NOT NULL,
 		thumbnail_url TEXT NOT NULL,
-		caption TEXT,
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 		updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 	)`,
@@ -177,14 +177,14 @@ describe("mangashot2bot draft review and query flow", () => {
 	it("deduplicates by source_uuid, toggles full page, and approves via recent tag button", async () => {
 		const testEnv = makeEnv();
 		await testEnv.DB.prepare(
-			"INSERT INTO mangashot (id, title, photo_url, thumbnail_url, caption, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+			"INSERT INTO mangashot (id, title, manga_name, photo_url, thumbnail_url, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
 		)
-			.bind("old1", "我预判了你的预判", "https://mangashot.niracler.com/old1.jpeg", "https://mangashot.niracler.com/old1.th.jpeg", "我预判了你的预判 #咒术回战", "2026-12-27 10:00:00")
+			.bind("old1", "我预判了你的预判", "咒术回战", "https://mangashot.niracler.com/old1.jpeg", "https://mangashot.niracler.com/old1.th.jpeg", "2026-12-27 10:00:00")
 			.run();
 		await testEnv.DB.prepare(
-			"INSERT INTO mangashot (id, title, photo_url, thumbnail_url, caption, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+			"INSERT INTO mangashot (id, title, manga_name, photo_url, thumbnail_url, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
 		)
-			.bind("old2", "很好，这样就对了", "https://mangashot.niracler.com/old2.jpeg", "https://mangashot.niracler.com/old2.th.jpeg", "很好，这样就对了 #不死不幸", "2026-12-26 10:00:00")
+			.bind("old2", "很好，这样就对了", "不死不幸", "https://mangashot.niracler.com/old2.jpeg", "https://mangashot.niracler.com/old2.th.jpeg", "2026-12-26 10:00:00")
 			.run();
 		await testEnv.MANGA_LIST.put("manga_list_cache", JSON.stringify({ timestamp: Date.now(), data: [] }));
 
@@ -276,12 +276,12 @@ describe("mangashot2bot draft review and query flow", () => {
 		expect(await testEnv.MY_BUCKET.get(`drafts/${created.id}.full.jpeg`)).toBeNull();
 
 		// Verify D1 record and KV cache invalidation
-		const savedRow = await testEnv.DB.prepare("SELECT title, caption FROM mangashot WHERE id = ?")
+		const savedRow = await testEnv.DB.prepare("SELECT title, manga_name FROM mangashot WHERE id = ?")
 			.bind(created.id)
-			.first<{ title: string; caption: string }>();
+			.first<{ title: string; manga_name: string }>();
 		expect(savedRow).toEqual({
 			title: "没有色情的世界就没有未来",
-			caption: "没有色情的世界就没有未来 #咒术回战",
+			manga_name: "咒术回战",
 		});
 		expect(await testEnv.MANGA_LIST.get("manga_list_cache")).toBeNull();
 
@@ -331,12 +331,12 @@ describe("mangashot2bot draft review and query flow", () => {
 		);
 		expect(replyRes.status).toBe(200);
 
-		const saved = await testEnv.DB.prepare("SELECT title, caption FROM mangashot WHERE id = ?")
+		const saved = await testEnv.DB.prepare("SELECT title, manga_name FROM mangashot WHERE id = ?")
 			.bind(created.id)
-			.first<{ title: string; caption: string }>();
+			.first<{ title: string; manga_name: string }>();
 		expect(saved).toEqual({
 			title: "不准对我的同伴出手",
-			caption: "不准对我的同伴出手 #新追漫画",
+			manga_name: "新追漫画",
 		});
 
 		// Inline query searching by #tag (caption) should match and populate cache
@@ -530,14 +530,14 @@ describe("mangashot2bot draft review and query flow", () => {
 
 		// 3. /delete replying to caption whose title contains "ID: FAKE" must match trailing "ID: real_shot_id"
 		await testEnv.DB.prepare(
-			"INSERT INTO mangashot (id, title, photo_url, thumbnail_url, caption) VALUES (?, ?, ?, ?, ?)"
+			"INSERT INTO mangashot (id, title, manga_name, photo_url, thumbnail_url) VALUES (?, ?, ?, ?, ?)"
 		)
-			.bind("real_shot_id", "我的ID: FAKE不是这个", "https://mangashot.niracler.com/real_shot_id.jpeg", "https://mangashot.niracler.com/real_shot_id.th.jpeg", "我的ID: FAKE不是这个 #测试")
+			.bind("real_shot_id", "我的ID: FAKE不是这个", "测试", "https://mangashot.niracler.com/real_shot_id.jpeg", "https://mangashot.niracler.com/real_shot_id.th.jpeg")
 			.run();
 		await testEnv.DB.prepare(
-			"INSERT INTO mangashot (id, title, photo_url, thumbnail_url, caption) VALUES (?, ?, ?, ?, ?)"
+			"INSERT INTO mangashot (id, title, manga_name, photo_url, thumbnail_url) VALUES (?, ?, ?, ?, ?)"
 		)
-			.bind("FAKE", "无辜记录", "https://mangashot.niracler.com/FAKE.jpeg", "https://mangashot.niracler.com/FAKE.th.jpeg", "无辜记录 #测试")
+			.bind("FAKE", "无辜记录", "测试", "https://mangashot.niracler.com/FAKE.jpeg", "https://mangashot.niracler.com/FAKE.th.jpeg")
 			.run();
 
 		await callWorker(
