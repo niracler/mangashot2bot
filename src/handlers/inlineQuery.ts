@@ -1,9 +1,8 @@
 import { InlineQueryResultPhoto } from "grammy/types"
 import { Env } from ".."
 import { Context } from "grammy"
+import { MANGA_LIST_CACHE_KEY } from "../storage"
 
-// Cache key name
-const MANGA_LIST_CACHE_KEY = 'manga_list_cache'
 // Cache expiration time (10 minutes, in milliseconds)
 const CACHE_TTL = 10 * 60 * 1000
 // Results per page
@@ -27,8 +26,9 @@ export async function handleInlineQuery(ctx: Context, env: Env) {
 	const offset = rawOffset ? parseInt(rawOffset, 10) : 0
 
 	const mangaList = await fetchMangaList(env)
+	const normalizedQuery = query.toLowerCase()
 	const filteredResults = mangaList.filter(entry =>
-		(entry.title || "").toLowerCase().includes(query.toLowerCase())
+		`${entry.title || ""} ${entry.caption || ""}`.toLowerCase().includes(normalizedQuery)
 	)
 	const searchResults = filteredResults.slice(offset, offset + RESULTS_PER_PAGE)
 	console.log(`Offset: ${offset}, Total results: ${filteredResults.length}`)

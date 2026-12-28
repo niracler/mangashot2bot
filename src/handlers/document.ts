@@ -1,6 +1,7 @@
 import telegramifyMarkdown from "telegramify-markdown"
 import { Context } from "grammy"
 import { Env } from ".."
+import { buildPublicUrls, saveShot } from "../storage"
 
 // Handle incoming messages, checking for documents and text
 export async function handleDocument(ctx: Context, env: Env) {
@@ -35,17 +36,23 @@ export async function handleDocument(ctx: Context, env: Env) {
             fetch(thumbnailUrl).then(res => res.arrayBuffer())
         ])
 
-        // Generate storage URLs
-        const { r2FileUrl, r2ThumbnailUrl } = generateStorageUrls(file_unique_id, mime_type)
+        const ext = getFileExtension(mime_type)
+        const { photoUrl, thumbnailUrl: r2ThumbnailUrl } = buildPublicUrls(file_unique_id, ext)
 
         // Upload to the R2 bucket
         await Promise.all([
-            env.MY_BUCKET.put(`${file_unique_id}.${getFileExtension(mime_type)}`, fileData),
-            env.MY_BUCKET.put(`${file_unique_id}.th.${getFileExtension(mime_type)}`, thumbnailData)
+            env.MY_BUCKET.put(`${file_unique_id}.${ext}`, fileData),
+            env.MY_BUCKET.put(`${file_unique_id}.th.${ext}`, thumbnailData)
         ])
 
         // Upsert photo data in the database
-        const isUpdate = await upsertPhotoInDatabase(env.DB, env.MANGA_LIST, file_unique_id, title, r2FileUrl, r2ThumbnailUrl, caption)
+        const isUpdate = await saveShot(env.DB, env.MANGA_LIST, {
+            id: file_unique_id,
+            title,
+            photoUrl,
+            thumbnailUrl: r2ThumbnailUrl,
+            caption,
+        })
         if (isUpdate) {
             await ctx.reply(telegramifyMarkdown(`嘻嘻~ 已更新图片信息啦！(≧▽≦) ID: \`${file_unique_id}\``, 'escape'),
                 { parse_mode: "MarkdownV2" })
@@ -67,16 +74,6 @@ function extractTitle(caption: string) {
     return caption.split('#')[0].trim()
 }
 
-// Function to generate storage URLs
-function generateStorageUrls(fileUniqueId: string, mimeType: string) {
-    const suffix = getFileExtension(mimeType)
-    const prefix = `https://mangashot.niracler.com/${fileUniqueId}`
-    return {
-        r2FileUrl: `${prefix}.${suffix}`,
-        r2ThumbnailUrl: `${prefix}.th.${suffix}`
-    }
-}
-
 // Helper function to get file extension from MIME type
 function getFileExtension(mimeType: string) {
     return mimeType.split('/')[1]
@@ -94,27 +91,4 @@ async function getTelegramFileUrl(fileId: string, botSecret: string): Promise<st
     const filePath = fileData.result.file_path
 
     return `https://api.telegram.org/file/bot${botSecret}/${filePath}`
-}
-
-// Upsert photo information in the database
-async function upsertPhotoInDatabase(db: D1Database, mangaListKV: KVNamespace, fileUniqueId: string, title: string, photoUrl: string, thumbnailUrl: string, caption: string) {
-    const existingPhoto = await db.prepare('SELECT * FROM mangashot WHERE id = ?').bind(fileUniqueId).all()
-
-    const query = existingPhoto.results.length > 0
-        ? 'UPDATE mangashot SET title = ?, photo_url = ?, thumbnail_url = ?, caption = ? WHERE id = ?'
-        : `INSERT INTO mangashot (title, photo_url, thumbnail_url, caption, id) VALUES (?, ?, ?, ?, ?)`
-
-    await db.prepare(query)
-        .bind(title, photoUrl, thumbnailUrl, caption, fileUniqueId)
-        .run()
-
-    // Clear KV cache
-    try {
-        await mangaListKV.delete('manga_list_cache')
-        console.log('Cleared manga_list_cache cache')
-    } catch (error) {
-        console.error('Error clearing KV cache:', error)
-    }
-
-    return existingPhoto.results.length > 0
 }
