@@ -109,7 +109,74 @@ async function deleteDraftObjects(bucket: R2Bucket, keys: Array<string | null | 
 	}
 }
 
-async function approveDraft(
+async function resolveExistingSourceUuid(env: Env, sourceUuid: string): Promise<Response | null> {
+	const existing = await env.DB.prepare(
+		`SELECT id, status, crop_key, crop_thumb_key, full_key, full_thumb_key,
+		        CASE WHEN created_at < datetime('now', '-2 minutes') THEN 1 ELSE 0 END AS is_stale
+		 FROM draft_mangashot
+		 WHERE source_uuid = ?`
+	)
+		.bind(sourceUuid)
+		.first<{
+			id: string
+			status: string
+			crop_key: string
+			crop_thumb_key: string
+			full_key: string | null
+			full_thumb_key: string | null
+			is_stale: number
+		}>()
+
+	if (!existing) {
+		return null
+	}
+
+	if (existing.status === 'creating') {
+		if (existing.is_stale === 1) {
+			const removed = await env.DB.prepare(
+				"DELETE FROM draft_mangashot WHERE id = ? AND status = 'creating'"
+			)
+				.bind(existing.id)
+				.run()
+			if ((removed.meta.changes ?? 0) > 0) {
+				await deleteDraftObjects(env.MY_BUCKET, [
+					existing.crop_key,
+					existing.crop_thumb_key,
+					existing.full_key,
+					existing.full_thumb_key,
+				])
+				return null
+			}
+		}
+		return Response.json(
+			{
+				error: 'Draft delivery already in progress',
+				id: existing.id,
+				status: existing.status,
+			},
+			{ status: 409 }
+		)
+	}
+
+	return Response.json({
+		id: existing.id,
+		status: existing.status,
+		deduplicated: true,
+	})
+}
+
+async function claimDraftForApproval(db: D1Database, draftId: string): Promise<DraftRow | null> {
+	const claim = await db
+		.prepare("UPDATE draft_mangashot SET status = 'approving' WHERE id = ? AND status = 'pending'")
+		.bind(draftId)
+		.run()
+	if ((claim.meta.changes ?? 0) !== 1) {
+		return null
+	}
+	return db.prepare('SELECT * FROM draft_mangashot WHERE id = ?').bind(draftId).first<DraftRow>()
+}
+
+async function approveClaimedDraft(
 	env: Env,
 	draft: DraftRow,
 	title: string,
@@ -118,40 +185,51 @@ async function approveDraft(
 	const sourcePhotoKey = draft.use_full && draft.full_key ? draft.full_key : draft.crop_key
 	const sourceThumbKey = draft.use_full && draft.full_thumb_key ? draft.full_thumb_key : draft.crop_thumb_key
 
-	const [photoObj, thumbObj] = await Promise.all([
-		env.MY_BUCKET.get(sourcePhotoKey),
-		env.MY_BUCKET.get(sourceThumbKey),
-	])
-	if (!photoObj || !thumbObj) {
-		throw new Error(`Draft media missing in R2 for draft ${draft.id}`)
+	let shotSaved = false
+	try {
+		const [photoObj, thumbObj] = await Promise.all([
+			env.MY_BUCKET.get(sourcePhotoKey),
+			env.MY_BUCKET.get(sourceThumbKey),
+		])
+		if (!photoObj || !thumbObj) {
+			throw new Error(`Draft media missing in R2 for draft ${draft.id}`)
+		}
+
+		const [photoBytes, thumbBytes] = await Promise.all([
+			photoObj.arrayBuffer(),
+			thumbObj.arrayBuffer(),
+		])
+
+		const finalPhotoKey = `${draft.id}.${draft.file_ext}`
+		const finalThumbKey = `${draft.id}.th.${draft.file_ext}`
+		const contentType = photoObj.httpMetadata?.contentType ?? `image/${draft.file_ext}`
+
+		await Promise.all([
+			env.MY_BUCKET.put(finalPhotoKey, photoBytes, { httpMetadata: { contentType } }),
+			env.MY_BUCKET.put(finalThumbKey, thumbBytes, { httpMetadata: { contentType } }),
+		])
+
+		const { photoUrl, thumbnailUrl } = buildPublicUrls(draft.id, draft.file_ext)
+		await saveShot(env.DB, env.MANGA_LIST, {
+			id: draft.id,
+			title,
+			photoUrl,
+			thumbnailUrl,
+			caption,
+		})
+		shotSaved = true
+
+		await env.DB.prepare("UPDATE draft_mangashot SET status = 'approved' WHERE id = ? AND status = 'approving'")
+			.bind(draft.id)
+			.run()
+	} catch (error) {
+		if (!shotSaved) {
+			await env.DB.prepare("UPDATE draft_mangashot SET status = 'pending' WHERE id = ? AND status = 'approving'")
+				.bind(draft.id)
+				.run()
+		}
+		throw error
 	}
-
-	const [photoBytes, thumbBytes] = await Promise.all([
-		photoObj.arrayBuffer(),
-		thumbObj.arrayBuffer(),
-	])
-
-	const finalPhotoKey = `${draft.id}.${draft.file_ext}`
-	const finalThumbKey = `${draft.id}.th.${draft.file_ext}`
-	const contentType = photoObj.httpMetadata?.contentType ?? `image/${draft.file_ext}`
-
-	await Promise.all([
-		env.MY_BUCKET.put(finalPhotoKey, photoBytes, { httpMetadata: { contentType } }),
-		env.MY_BUCKET.put(finalThumbKey, thumbBytes, { httpMetadata: { contentType } }),
-	])
-
-	const { photoUrl, thumbnailUrl } = buildPublicUrls(draft.id, draft.file_ext)
-	await saveShot(env.DB, env.MANGA_LIST, {
-		id: draft.id,
-		title,
-		photoUrl,
-		thumbnailUrl,
-		caption,
-	})
-
-	await env.DB.prepare("UPDATE draft_mangashot SET status = 'approved' WHERE id = ?")
-		.bind(draft.id)
-		.run()
 
 	await deleteDraftObjects(env.MY_BUCKET, [
 		draft.crop_key,
@@ -199,15 +277,9 @@ export async function handleDraftIngest(request: Request, env: Env, bot: Bot): P
 	}
 
 	if (sourceUuid) {
-		const existing = await env.DB.prepare('SELECT id, status FROM draft_mangashot WHERE source_uuid = ?')
-			.bind(sourceUuid)
-			.first<{ id: string; status: string }>()
-		if (existing) {
-			return Response.json({
-				id: existing.id,
-				status: existing.status,
-				deduplicated: true,
-			})
+		const existingResponse = await resolveExistingSourceUuid(env, sourceUuid)
+		if (existingResponse) {
+			return existingResponse
 		}
 	}
 
@@ -247,7 +319,7 @@ export async function handleDraftIngest(request: Request, env: Env, bot: Bot): P
 		await env.DB.prepare(
 			`INSERT INTO draft_mangashot
 			 (id, source_uuid, suggested_title, suggested_tag, quick_tags, crop_key, crop_thumb_key, full_key, full_thumb_key, file_ext, use_full, status)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'pending')`
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'creating')`
 		)
 			.bind(
 				id,
@@ -265,15 +337,9 @@ export async function handleDraftIngest(request: Request, env: Env, bot: Bot): P
 	} catch (error) {
 		await deleteDraftObjects(env.MY_BUCKET, [cropKey, cropThumbKey, fullKey, fullThumbKey])
 		if (sourceUuid) {
-			const existing = await env.DB.prepare('SELECT id, status FROM draft_mangashot WHERE source_uuid = ?')
-				.bind(sourceUuid)
-				.first<{ id: string; status: string }>()
-			if (existing) {
-				return Response.json({
-					id: existing.id,
-					status: existing.status,
-					deduplicated: true,
-				})
+			const existingResponse = await resolveExistingSourceUuid(env, sourceUuid)
+			if (existingResponse) {
+				return existingResponse
 			}
 		}
 		throw error
@@ -290,13 +356,13 @@ export async function handleDraftIngest(request: Request, env: Env, bot: Bot): P
 		})
 		sentMessageId = sent.message_id
 	} catch (error) {
-		await env.DB.prepare('DELETE FROM draft_mangashot WHERE id = ?').bind(id).run()
+		await env.DB.prepare("DELETE FROM draft_mangashot WHERE id = ? AND status = 'creating'").bind(id).run()
 		await deleteDraftObjects(env.MY_BUCKET, [cropKey, cropThumbKey, fullKey, fullThumbKey])
 		throw error
 	}
 
 	await env.DB.prepare(
-		'UPDATE draft_mangashot SET telegram_chat_id = ?, telegram_message_id = ? WHERE id = ?'
+		"UPDATE draft_mangashot SET status = 'pending', telegram_chat_id = ?, telegram_message_id = ? WHERE id = ? AND status = 'creating'"
 	)
 		.bind(env.OWNER_CHAT_ID, sentMessageId, id)
 		.run()
@@ -334,28 +400,31 @@ export async function handleDraftCallback(ctx: Context, env: Env): Promise<void>
 		return
 	}
 
-	const draft = await env.DB.prepare('SELECT * FROM draft_mangashot WHERE id = ?')
-		.bind(draftId)
-		.first<DraftRow>()
-
-	if (!draft || draft.status !== 'pending') {
-		await ctx.answerCallbackQuery({ text: '这条草稿已处理过啦' })
-		return
-	}
-
-	const quickTags = parseQuickTags(draft.quick_tags)
-
 	if (action === 't') {
 		const idx = Number.parseInt(parts[3] ?? '', 10)
-		const tag = Number.isInteger(idx) ? quickTags[idx] : undefined
+		const previewDraft = await env.DB.prepare("SELECT quick_tags FROM draft_mangashot WHERE id = ? AND status = 'pending'")
+			.bind(draftId)
+			.first<{ quick_tags: string }>()
+		if (!previewDraft) {
+			await ctx.answerCallbackQuery({ text: '这条草稿已处理过啦' })
+			return
+		}
+		const tag = Number.isInteger(idx) ? parseQuickTags(previewDraft.quick_tags)[idx] : undefined
 		if (!tag) {
 			await ctx.answerCallbackQuery({ text: '标签选项已失效，请直接回复 #漫画名' })
 			return
 		}
-		const caption = `${draft.suggested_title} #${tag}`
-		await approveDraft(env, draft, draft.suggested_title, caption)
+
+		const claimed = await claimDraftForApproval(env.DB, draftId)
+		if (!claimed) {
+			await ctx.answerCallbackQuery({ text: '这条草稿已处理过啦' })
+			return
+		}
+
+		const caption = `${claimed.suggested_title} #${tag}`
+		await approveClaimedDraft(env, claimed, claimed.suggested_title, caption)
 		await ctx.editMessageCaption({
-			caption: `✅ 已入库\n${caption}\nID: ${draft.id}`,
+			caption: `✅ 已入库\n${caption}\nID: ${claimed.id}`,
 			reply_markup: { inline_keyboard: [] },
 		})
 		await ctx.answerCallbackQuery({ text: `已入库 #${tag}` })
@@ -363,15 +432,20 @@ export async function handleDraftCallback(ctx: Context, env: Env): Promise<void>
 	}
 
 	if (action === 'v') {
+		const draft = await env.DB.prepare("SELECT * FROM draft_mangashot WHERE id = ? AND status = 'pending'")
+			.bind(draftId)
+			.first<DraftRow>()
+		if (!draft) {
+			await ctx.answerCallbackQuery({ text: '这条草稿已处理过啦' })
+			return
+		}
 		if (!draft.full_key) {
 			await ctx.answerCallbackQuery({ text: '这条草稿没有整页备选图' })
 			return
 		}
-		const nextUseFull = draft.use_full ? 0 : 1
-		await env.DB.prepare('UPDATE draft_mangashot SET use_full = ? WHERE id = ?')
-			.bind(nextUseFull, draft.id)
-			.run()
 
+		const quickTags = parseQuickTags(draft.quick_tags)
+		const nextUseFull = draft.use_full ? 0 : 1
 		const nextKey = nextUseFull ? draft.full_key : draft.crop_key
 		const nextCaption = buildDraftCaption(draft.suggested_title, draft.suggested_tag, Boolean(nextUseFull))
 		const nextKeyboard = buildDraftKeyboard(draft.id, quickTags, true, Boolean(nextUseFull))
@@ -384,14 +458,39 @@ export async function handleDraftCallback(ctx: Context, env: Env): Promise<void>
 			},
 			{ reply_markup: nextKeyboard }
 		)
+
+		const updated = await env.DB.prepare(
+			"UPDATE draft_mangashot SET use_full = ? WHERE id = ? AND status = 'pending' AND use_full = ?"
+		)
+			.bind(nextUseFull, draft.id, draft.use_full)
+			.run()
+		if ((updated.meta.changes ?? 0) !== 1) {
+			await ctx.answerCallbackQuery({ text: '这条草稿状态已变化' })
+			return
+		}
 		await ctx.answerCallbackQuery({ text: nextUseFull ? '已切换为整页原图' : '已切换为裁剪单格' })
 		return
 	}
 
 	if (action === 'x') {
-		await env.DB.prepare("UPDATE draft_mangashot SET status = 'skipped' WHERE id = ?")
+		const draft = await env.DB.prepare("SELECT * FROM draft_mangashot WHERE id = ? AND status = 'pending'")
+			.bind(draftId)
+			.first<DraftRow>()
+		if (!draft) {
+			await ctx.answerCallbackQuery({ text: '这条草稿已处理过啦' })
+			return
+		}
+
+		const claimed = await env.DB.prepare(
+			"UPDATE draft_mangashot SET status = 'skipped' WHERE id = ? AND status = 'pending'"
+		)
 			.bind(draft.id)
 			.run()
+		if ((claimed.meta.changes ?? 0) !== 1) {
+			await ctx.answerCallbackQuery({ text: '这条草稿已处理过啦' })
+			return
+		}
+
 		await deleteDraftObjects(env.MY_BUCKET, [
 			draft.crop_key,
 			draft.crop_thumb_key,
@@ -434,14 +533,20 @@ export async function handleDraftReply(ctx: Context, env: Env): Promise<void> {
 		return
 	}
 
-	const finalTitle = customTitle || draft.suggested_title
+	const claimed = await claimDraftForApproval(env.DB, draft.id)
+	if (!claimed) {
+		await ctx.reply('这条草稿已处理过啦')
+		return
+	}
+
+	const finalTitle = customTitle || claimed.suggested_title
 	const caption = `${finalTitle} #${tagPart}`
 
-	await approveDraft(env, draft, finalTitle, caption)
+	await approveClaimedDraft(env, claimed, finalTitle, caption)
 
 	await ctx.api.editMessageCaption(chatId, replyToId, {
-		caption: `✅ 已入库\n${caption}\nID: ${draft.id}`,
+		caption: `✅ 已入库\n${caption}\nID: ${claimed.id}`,
 		reply_markup: { inline_keyboard: [] },
 	})
-	await ctx.reply(`✅ 已入库：${caption}\nID: ${draft.id}`)
+	await ctx.reply(`✅ 已入库：${caption}\nID: ${claimed.id}`)
 }

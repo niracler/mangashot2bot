@@ -83,10 +83,12 @@ function makeDraftForm(options: {
 describe("mangashot2bot draft review and query flow", () => {
 	let telegramCalls: TelegramCall[];
 	let nextMessageId: number;
+	let failEditMedia: boolean;
 
 	beforeEach(async () => {
 		telegramCalls = [];
 		nextMessageId = 100;
+		failEditMedia = false;
 
 		const testEnv = makeEnv();
 		for (const sql of SCHEMA_STATEMENTS) {
@@ -102,6 +104,12 @@ describe("mangashot2bot draft review and query flow", () => {
 				throw new Error(`Unexpected outbound fetch: ${url}`);
 			}
 			const method = url.split("/").pop() ?? "";
+			if (method === "editMessageMedia" && failEditMedia) {
+				return Response.json(
+					{ ok: false, error_code: 400, description: "Bad Request: failed to get HTTP URL content" },
+					{ status: 400 }
+				);
+			}
 			const bodyText = typeof init?.body === "string" ? init.body : "{}";
 			const body = JSON.parse(bodyText) as Record<string, unknown>;
 			telegramCalls.push({ method, body });
@@ -445,5 +453,108 @@ describe("mangashot2bot draft review and query flow", () => {
 			.first<{ status: string }>();
 		expect(skipped?.status).toBe("skipped");
 		expect(await testEnv.MY_BUCKET.get(`drafts/${created.id}.jpeg`)).toBeNull();
+	});
+
+	it("returns 409 for in-flight creating draft, keeps use_full unchanged on editMessageMedia failure, and matches trailing ID on /delete", async () => {
+		const testEnv = makeEnv();
+
+		// 1. In-flight 'creating' draft must return 409 rather than false deduplicated 200
+		await testEnv.DB.prepare(
+			`INSERT INTO draft_mangashot
+			 (id, source_uuid, suggested_title, crop_key, crop_thumb_key, status)
+			 VALUES (?, ?, ?, ?, ?, 'creating')`
+		)
+			.bind("inflight1", "UUID-INFLIGHT", "测试", "drafts/inflight1.jpeg", "drafts/inflight1.th.jpeg")
+			.run();
+
+		const conflictRes = await callWorker(
+			new Request("https://bot.example/api/drafts", {
+				method: "POST",
+				headers: { Authorization: "Bearer super-secret-ingest-token" },
+				body: makeDraftForm({ title: "测试", sourceUuid: "UUID-INFLIGHT" }),
+			}),
+			testEnv
+		);
+		expect(conflictRes.status).toBe(409);
+
+		// 2. editMessageMedia failure must not mutate use_full in D1
+		const createRes = await callWorker(
+			new Request("https://bot.example/api/drafts", {
+				method: "POST",
+				headers: { Authorization: "Bearer super-secret-ingest-token" },
+				body: makeDraftForm({ title: "切图失败回滚", sourceUuid: "UUID-EDIT-FAIL", includeFull: true }),
+			}),
+			testEnv
+		);
+		const created = (await createRes.json()) as { id: string; telegram_message_id: number };
+
+		failEditMedia = true;
+		await expect(
+			callWorker(
+				new Request("https://bot.example/", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						update_id: 30,
+						callback_query: {
+							id: "cb-toggle-fail",
+							from: { id: 99887766, is_bot: false, first_name: "Owner" },
+							chat_instance: "inst-fail",
+							message: {
+								message_id: created.telegram_message_id,
+								date: 1700000030,
+								chat: { id: 99887766, type: "private" },
+							},
+							data: `d:v:${created.id}`,
+						},
+					}),
+				}),
+				testEnv
+			)
+		).rejects.toThrow("editMessageMedia");
+		failEditMedia = false;
+		const afterFail = await testEnv.DB.prepare("SELECT use_full FROM draft_mangashot WHERE id = ?")
+			.bind(created.id)
+			.first<{ use_full: number }>();
+		expect(afterFail?.use_full).toBe(0);
+
+		// 3. /delete replying to caption whose title contains "ID: FAKE" must match trailing "ID: real_shot_id"
+		await testEnv.DB.prepare(
+			"INSERT INTO mangashot (id, title, photo_url, thumbnail_url, caption) VALUES (?, ?, ?, ?, ?)"
+		)
+			.bind("real_shot_id", "我的ID: FAKE不是这个", "https://mangashot.niracler.com/real_shot_id.jpeg", "https://mangashot.niracler.com/real_shot_id.th.jpeg", "我的ID: FAKE不是这个 #测试")
+			.run();
+		await testEnv.DB.prepare(
+			"INSERT INTO mangashot (id, title, photo_url, thumbnail_url, caption) VALUES (?, ?, ?, ?, ?)"
+		)
+			.bind("FAKE", "无辜记录", "https://mangashot.niracler.com/FAKE.jpeg", "https://mangashot.niracler.com/FAKE.th.jpeg", "无辜记录 #测试")
+			.run();
+
+		await callWorker(
+			new Request("https://bot.example/", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					update_id: 31,
+					message: {
+						message_id: 301,
+						date: 1700000031,
+						chat: { id: 99887766, type: "private" },
+						from: { id: 99887766, is_bot: false, first_name: "Owner" },
+						text: "/delete",
+						entities: [{ offset: 0, length: 7, type: "bot_command" }],
+						reply_to_message: {
+							message_id: 300,
+							date: 1700000030,
+							chat: { id: 99887766, type: "private" },
+							caption: "✅ 已入库\n我的ID: FAKE不是这个 #测试\nID: real_shot_id",
+						},
+					},
+				}),
+			}),
+			testEnv
+		);
+		expect(await testEnv.DB.prepare("SELECT id FROM mangashot WHERE id = ?").bind("real_shot_id").first()).toBeNull();
+		expect(await testEnv.DB.prepare("SELECT id FROM mangashot WHERE id = ?").bind("FAKE").first()).not.toBeNull();
 	});
 });

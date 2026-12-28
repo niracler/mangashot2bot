@@ -6,7 +6,7 @@ import { deleteShot } from "../storage"
 export async function handleDelete(ctx: Context, env: Env) {
     const message = ctx.message
     const repliedText = message?.reply_to_message?.caption || message?.reply_to_message?.text || ''
-    const repliedIdMatch = repliedText.match(/\bID:\s*([A-Za-z0-9_-]+)/)
+    const repliedIdMatch = repliedText.match(/(?:^|\s)ID:\s*`?([A-Za-z0-9_-]+)`?\s*$/)
     const fileUniqueId =
         message?.reply_to_message?.document?.file_unique_id ||
         repliedIdMatch?.[1] ||

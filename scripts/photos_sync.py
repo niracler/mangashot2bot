@@ -140,28 +140,35 @@ def cmd_scan(args: argparse.Namespace) -> None:
         src_path, source_quality = pick_best_local_source(photo)
         preview_out = preview_dir / f"{photo_uuid}.jpg"
         preview_path_str: str | None = None
+        preview_error: str | None = None
         if src_path is not None:
-            subprocess.run(
-                [
-                    "magick",
-                    str(src_path),
-                    "-auto-orient",
-                    "-resize",
-                    "1200x1200>",
-                    "-quality",
-                    "85",
-                    "-strip",
-                    str(preview_out),
-                ],
-                check=True,
-            )
-            preview_path_str = str(preview_out)
-            scan_index[photo_uuid] = {
-                "source_path": str(src_path),
-                "source_quality": source_quality,
-                "original_filename": photo.get("original_filename"),
-                "date": photo["date"],
-            }
+            try:
+                subprocess.run(
+                    [
+                        "magick",
+                        str(src_path),
+                        "-auto-orient",
+                        "-resize",
+                        "1200x1200>",
+                        "-quality",
+                        "85",
+                        "-strip",
+                        str(preview_out),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+            except subprocess.CalledProcessError as exc:
+                preview_error = (exc.stderr or str(exc)).strip()
+            else:
+                preview_path_str = str(preview_out)
+                scan_index[photo_uuid] = {
+                    "source_path": str(src_path),
+                    "source_quality": source_quality,
+                    "original_filename": photo.get("original_filename"),
+                    "date": photo["date"],
+                }
 
         search_info = photo.get("search_info") or {}
         detected_text = (
@@ -182,6 +189,7 @@ def cmd_scan(args: argparse.Namespace) -> None:
                 "labels": photo.get("labels") or [],
                 "detected_text": detected_text,
                 "preview_path": preview_path_str,
+                **({"preview_error": preview_error} if preview_error else {}),
             }
         )
         if len(candidates) >= args.limit:

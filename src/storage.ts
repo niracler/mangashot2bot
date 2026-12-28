@@ -21,7 +21,12 @@ export function buildPublicUrl(key: string): string {
 }
 
 export async function clearMangaListCache(mangaListKV: KVNamespace): Promise<void> {
-	await mangaListKV.delete(MANGA_LIST_CACHE_KEY)
+	try {
+		await mangaListKV.delete(MANGA_LIST_CACHE_KEY)
+	} catch (error) {
+		// Cache entries expire after CACHE_TTL; log and continue so committed D1 writes are not aborted.
+		console.error('Failed to clear manga_list_cache:', error)
+	}
 }
 
 export async function saveShot(
