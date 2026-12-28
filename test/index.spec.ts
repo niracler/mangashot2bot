@@ -556,5 +556,17 @@ describe("mangashot2bot draft review and query flow", () => {
 		);
 		expect(await testEnv.DB.prepare("SELECT id FROM mangashot WHERE id = ?").bind("real_shot_id").first()).toBeNull();
 		expect(await testEnv.DB.prepare("SELECT id FROM mangashot WHERE id = ?").bind("FAKE").first()).not.toBeNull();
+
+		// 4. Webhook secret token rejects spoofed Telegram requests when TELEGRAM_WEBHOOK_SECRET is configured
+		const securedEnv = makeEnv({ TELEGRAM_WEBHOOK_SECRET: "webhook-secret-xyz" });
+		const spoofedRes = await callWorker(
+			new Request("https://bot.example/", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ update_id: 99 }),
+			}),
+			securedEnv
+		);
+		expect(spoofedRes.status).toBe(401);
 	});
 });

@@ -17,6 +17,7 @@ export interface Env {
 	DB: D1Database
 	INGEST_API_TOKEN?: string
 	OWNER_CHAT_ID?: string
+	TELEGRAM_WEBHOOK_SECRET?: string
 }
 
 function createBot(env: Env): Bot {
@@ -46,6 +47,8 @@ export default {
 			return handleDraftIngest(request, env, bot)
 		}
 
-		return webhookCallback(bot, "cloudflare-mod")(request)
+		return webhookCallback(bot, "cloudflare-mod", {
+			secretToken: env.TELEGRAM_WEBHOOK_SECRET,
+		})(request)
 	}
 }

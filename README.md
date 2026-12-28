@@ -26,7 +26,10 @@ pnpm run wrangler d1 execute manga --remote --file=migrations/0001_draft_mangash
 ```bash
 pnpm run wrangler secret put INGEST_API_TOKEN
 pnpm run wrangler secret put OWNER_CHAT_ID
+pnpm run wrangler secret put TELEGRAM_WEBHOOK_SECRET
 ```
+
+If you set `TELEGRAM_WEBHOOK_SECRET`, pass the same value as `secret_token` when registering the Telegram webhook (`setWebhook`) so forged updates cannot spoof `OWNER_CHAT_ID`.
 
 3. Deploy the Worker and configure local sync credentials in `~/.config/mangashot2bot/env` (`chmod 600`):
 
