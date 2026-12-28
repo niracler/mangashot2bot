@@ -130,6 +130,7 @@ def cmd_scan(args: argparse.Namespace) -> None:
     )
 
     candidates = []
+    preview_errors = []
     for photo in sorted(photos, key=lambda x: x["date"], reverse=True):
         photo_uuid = photo["uuid"]
         if not args.include_processed and photo_uuid in processed:
@@ -140,7 +141,6 @@ def cmd_scan(args: argparse.Namespace) -> None:
         src_path, source_quality = pick_best_local_source(photo)
         preview_out = preview_dir / f"{photo_uuid}.jpg"
         preview_path_str: str | None = None
-        preview_error: str | None = None
         if src_path is not None:
             try:
                 subprocess.run(
@@ -160,15 +160,30 @@ def cmd_scan(args: argparse.Namespace) -> None:
                     check=True,
                 )
             except subprocess.CalledProcessError as exc:
-                preview_error = (exc.stderr or str(exc)).strip()
-            else:
-                preview_path_str = str(preview_out)
-                scan_index[photo_uuid] = {
-                    "source_path": str(src_path),
-                    "source_quality": source_quality,
+                preview_errors.append(
+                    {
+                        "uuid": photo_uuid,
+                        "original_filename": photo.get("original_filename"),
+                        "error": (exc.stderr or str(exc)).strip(),
+                    }
+                )
+                continue
+            preview_path_str = str(preview_out)
+            scan_index[photo_uuid] = {
+                "source_path": str(src_path),
+                "source_quality": source_quality,
+                "original_filename": photo.get("original_filename"),
+                "date": photo["date"],
+            }
+        else:
+            preview_errors.append(
+                {
+                    "uuid": photo_uuid,
                     "original_filename": photo.get("original_filename"),
-                    "date": photo["date"],
+                    "error": "no local original or derivative file available",
                 }
+            )
+            continue
 
         search_info = photo.get("search_info") or {}
         detected_text = (
@@ -189,7 +204,6 @@ def cmd_scan(args: argparse.Namespace) -> None:
                 "labels": photo.get("labels") or [],
                 "detected_text": detected_text,
                 "preview_path": preview_path_str,
-                **({"preview_error": preview_error} if preview_error else {}),
             }
         )
         if len(candidates) >= args.limit:
@@ -208,6 +222,7 @@ def cmd_scan(args: argparse.Namespace) -> None:
                 "total_scanned": len(photos),
                 "candidate_count": len(candidates),
                 "candidates": candidates,
+                "preview_errors": preview_errors,
             },
             ensure_ascii=False,
             indent=2,

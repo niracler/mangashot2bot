@@ -79,9 +79,11 @@ function buildDraftKeyboard(
 	hasFullVariant: boolean,
 	useFull: boolean
 ): InlineKeyboard {
+	const variantFlag = useFull ? '1' : '0'
+	const nextVariantFlag = useFull ? '0' : '1'
 	const keyboard = new InlineKeyboard()
 	for (let i = 0; i < quickTags.length; i += 1) {
-		keyboard.text(`#${quickTags[i]}`, `d:t:${draftId}:${i}`)
+		keyboard.text(`#${quickTags[i]}`, `d:t:${draftId}:${i}:${variantFlag}`)
 		if (i % 2 === 1 && i < quickTags.length - 1) {
 			keyboard.row()
 		}
@@ -90,7 +92,7 @@ function buildDraftKeyboard(
 		keyboard.row()
 	}
 	if (hasFullVariant) {
-		keyboard.text(useFull ? '✂️ 换回单格' : '🖼 换用整页', `d:v:${draftId}`)
+		keyboard.text(useFull ? '✂️ 换回单格' : '🖼 换用整页', `d:v:${draftId}:${nextVariantFlag}`)
 	}
 	keyboard.text('❌ 跳过', `d:x:${draftId}`)
 	return keyboard
@@ -134,11 +136,11 @@ async function resolveExistingSourceUuid(env: Env, sourceUuid: string): Promise<
 	if (existing.status === 'creating') {
 		if (existing.is_stale === 1) {
 			const removed = await env.DB.prepare(
-				"DELETE FROM draft_mangashot WHERE id = ? AND status = 'creating'"
+				"DELETE FROM draft_mangashot WHERE id = ? AND status = 'creating' RETURNING id"
 			)
 				.bind(existing.id)
-				.run()
-			if ((removed.meta.changes ?? 0) > 0) {
+				.first<{ id: string }>()
+			if (removed) {
 				await deleteDraftObjects(env.MY_BUCKET, [
 					existing.crop_key,
 					existing.crop_thumb_key,
@@ -166,24 +168,28 @@ async function resolveExistingSourceUuid(env: Env, sourceUuid: string): Promise<
 }
 
 async function claimDraftForApproval(db: D1Database, draftId: string): Promise<DraftRow | null> {
-	const claim = await db
-		.prepare("UPDATE draft_mangashot SET status = 'approving' WHERE id = ? AND status = 'pending'")
+	return db
+		.prepare(
+			`UPDATE draft_mangashot
+			 SET status = 'approving'
+			 WHERE id = ?
+			   AND (status = 'pending' OR (status = 'approving' AND updated_at < datetime('now', '-2 minutes')))
+			 RETURNING *`
+		)
 		.bind(draftId)
-		.run()
-	if ((claim.meta.changes ?? 0) !== 1) {
-		return null
-	}
-	return db.prepare('SELECT * FROM draft_mangashot WHERE id = ?').bind(draftId).first<DraftRow>()
+		.first<DraftRow>()
 }
 
 async function approveClaimedDraft(
 	env: Env,
 	draft: DraftRow,
 	title: string,
-	caption: string
+	caption: string,
+	useFullOverride?: boolean
 ): Promise<void> {
-	const sourcePhotoKey = draft.use_full && draft.full_key ? draft.full_key : draft.crop_key
-	const sourceThumbKey = draft.use_full && draft.full_thumb_key ? draft.full_thumb_key : draft.crop_thumb_key
+	const useFull = useFullOverride ?? Boolean(draft.use_full)
+	const sourcePhotoKey = useFull && draft.full_key ? draft.full_key : draft.crop_key
+	const sourceThumbKey = useFull && draft.full_thumb_key ? draft.full_thumb_key : draft.crop_thumb_key
 
 	let shotSaved = false
 	try {
@@ -402,7 +408,10 @@ export async function handleDraftCallback(ctx: Context, env: Env): Promise<void>
 
 	if (action === 't') {
 		const idx = Number.parseInt(parts[3] ?? '', 10)
-		const previewDraft = await env.DB.prepare("SELECT quick_tags FROM draft_mangashot WHERE id = ? AND status = 'pending'")
+		const variantOverride = parts[4] === '1' ? true : parts[4] === '0' ? false : undefined
+		const previewDraft = await env.DB.prepare(
+			"SELECT quick_tags FROM draft_mangashot WHERE id = ? AND (status = 'pending' OR (status = 'approving' AND updated_at < datetime('now', '-2 minutes')))"
+		)
 			.bind(draftId)
 			.first<{ quick_tags: string }>()
 		if (!previewDraft) {
@@ -422,7 +431,7 @@ export async function handleDraftCallback(ctx: Context, env: Env): Promise<void>
 		}
 
 		const caption = `${claimed.suggested_title} #${tag}`
-		await approveClaimedDraft(env, claimed, claimed.suggested_title, caption)
+		await approveClaimedDraft(env, claimed, claimed.suggested_title, caption, variantOverride)
 		await ctx.editMessageCaption({
 			caption: `✅ 已入库\n${caption}\nID: ${claimed.id}`,
 			reply_markup: { inline_keyboard: [] },
@@ -444,61 +453,64 @@ export async function handleDraftCallback(ctx: Context, env: Env): Promise<void>
 			return
 		}
 
-		const quickTags = parseQuickTags(draft.quick_tags)
-		const nextUseFull = draft.use_full ? 0 : 1
-		const nextKey = nextUseFull ? draft.full_key : draft.crop_key
-		const nextCaption = buildDraftCaption(draft.suggested_title, draft.suggested_tag, Boolean(nextUseFull))
-		const nextKeyboard = buildDraftKeyboard(draft.id, quickTags, true, Boolean(nextUseFull))
-
-		await ctx.editMessageMedia(
-			{
-				type: 'photo',
-				media: buildPublicUrl(nextKey),
-				caption: nextCaption,
-			},
-			{ reply_markup: nextKeyboard }
-		)
-
+		const requestedUseFull = parts[3] === '1' ? 1 : parts[3] === '0' ? 0 : draft.use_full ? 0 : 1
+		const prevUseFull = draft.use_full
 		const updated = await env.DB.prepare(
-			"UPDATE draft_mangashot SET use_full = ? WHERE id = ? AND status = 'pending' AND use_full = ?"
+			"UPDATE draft_mangashot SET use_full = ? WHERE id = ? AND status = 'pending' RETURNING id"
 		)
-			.bind(nextUseFull, draft.id, draft.use_full)
-			.run()
-		if ((updated.meta.changes ?? 0) !== 1) {
-			await ctx.answerCallbackQuery({ text: '这条草稿状态已变化' })
-			return
-		}
-		await ctx.answerCallbackQuery({ text: nextUseFull ? '已切换为整页原图' : '已切换为裁剪单格' })
-		return
-	}
-
-	if (action === 'x') {
-		const draft = await env.DB.prepare("SELECT * FROM draft_mangashot WHERE id = ? AND status = 'pending'")
-			.bind(draftId)
-			.first<DraftRow>()
-		if (!draft) {
+			.bind(requestedUseFull, draft.id)
+			.first<{ id: string }>()
+		if (!updated) {
 			await ctx.answerCallbackQuery({ text: '这条草稿已处理过啦' })
 			return
 		}
 
+		const quickTags = parseQuickTags(draft.quick_tags)
+		const nextKey = requestedUseFull ? draft.full_key : draft.crop_key
+		const nextCaption = buildDraftCaption(draft.suggested_title, draft.suggested_tag, Boolean(requestedUseFull))
+		const nextKeyboard = buildDraftKeyboard(draft.id, quickTags, true, Boolean(requestedUseFull))
+
+		try {
+			await ctx.editMessageMedia(
+				{
+					type: 'photo',
+					media: buildPublicUrl(nextKey),
+					caption: nextCaption,
+				},
+				{ reply_markup: nextKeyboard }
+			)
+		} catch (error) {
+			await env.DB.prepare(
+				"UPDATE draft_mangashot SET use_full = ? WHERE id = ? AND status = 'pending' AND use_full = ?"
+			)
+				.bind(prevUseFull, draft.id, requestedUseFull)
+				.run()
+			throw error
+		}
+
+		await ctx.answerCallbackQuery({ text: requestedUseFull ? '已切换为整页原图' : '已切换为裁剪单格' })
+		return
+	}
+
+	if (action === 'x') {
 		const claimed = await env.DB.prepare(
-			"UPDATE draft_mangashot SET status = 'skipped' WHERE id = ? AND status = 'pending'"
+			"UPDATE draft_mangashot SET status = 'skipped' WHERE id = ? AND status = 'pending' RETURNING *"
 		)
-			.bind(draft.id)
-			.run()
-		if ((claimed.meta.changes ?? 0) !== 1) {
+			.bind(draftId)
+			.first<DraftRow>()
+		if (!claimed) {
 			await ctx.answerCallbackQuery({ text: '这条草稿已处理过啦' })
 			return
 		}
 
 		await deleteDraftObjects(env.MY_BUCKET, [
-			draft.crop_key,
-			draft.crop_thumb_key,
-			draft.full_key,
-			draft.full_thumb_key,
+			claimed.crop_key,
+			claimed.crop_thumb_key,
+			claimed.full_key,
+			claimed.full_thumb_key,
 		])
 		await ctx.editMessageCaption({
-			caption: `🗑 已跳过\n${draft.suggested_title}`,
+			caption: `🗑 已跳过\n${claimed.suggested_title}`,
 			reply_markup: { inline_keyboard: [] },
 		})
 		await ctx.answerCallbackQuery({ text: '已跳过' })
@@ -513,7 +525,7 @@ export async function handleDraftReply(ctx: Context, env: Env): Promise<void> {
 	if (!isOwner(ctx, env)) return
 
 	const draft = await env.DB.prepare(
-		"SELECT * FROM draft_mangashot WHERE telegram_chat_id = ? AND telegram_message_id = ? AND status = 'pending'"
+		"SELECT * FROM draft_mangashot WHERE telegram_chat_id = ? AND telegram_message_id = ? AND (status = 'pending' OR (status = 'approving' AND updated_at < datetime('now', '-2 minutes')))"
 	)
 		.bind(String(chatId), replyToId)
 		.first<DraftRow>()

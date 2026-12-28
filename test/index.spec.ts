@@ -35,6 +35,16 @@ const SCHEMA_STATEMENTS = [
 		created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
 		updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 	)`,
+	`CREATE TRIGGER IF NOT EXISTS update_updated_at
+	AFTER UPDATE ON mangashot
+	BEGIN
+		UPDATE mangashot SET updated_at = CURRENT_TIMESTAMP WHERE rowid = NEW.rowid;
+	END`,
+	`CREATE TRIGGER IF NOT EXISTS update_draft_mangashot_updated_at
+	AFTER UPDATE ON draft_mangashot
+	BEGIN
+		UPDATE draft_mangashot SET updated_at = CURRENT_TIMESTAMP WHERE rowid = NEW.rowid;
+	END`,
 ];
 
 function makeEnv(overrides: Partial<Env> = {}): Env {
@@ -217,7 +227,7 @@ describe("mangashot2bot draft review and query flow", () => {
 					date: 1700000001,
 					chat: { id: 99887766, type: "private" },
 				},
-				data: `d:v:${created.id}`,
+				data: `d:v:${created.id}:1`,
 			},
 		};
 		const toggleRes = await callWorker(
@@ -233,7 +243,7 @@ describe("mangashot2bot draft review and query flow", () => {
 		expect(editMediaCall).toBeDefined();
 		expect((editMediaCall?.body.media as { media: string }).media).toContain(`drafts/${created.id}.full.jpeg`);
 
-		// Approve with first quick tag button (#咒术回战)
+		// Approve with first quick tag button (#咒术回战) on full variant
 		const approveUpdate = {
 			update_id: 2,
 			callback_query: {
@@ -245,7 +255,7 @@ describe("mangashot2bot draft review and query flow", () => {
 					date: 1700000002,
 					chat: { id: 99887766, type: "private" },
 				},
-				data: `d:t:${created.id}:0`,
+				data: `d:t:${created.id}:0:1`,
 			},
 		};
 		const approveRes = await callWorker(
@@ -505,7 +515,7 @@ describe("mangashot2bot draft review and query flow", () => {
 								date: 1700000030,
 								chat: { id: 99887766, type: "private" },
 							},
-							data: `d:v:${created.id}`,
+							data: `d:v:${created.id}:1`,
 						},
 					}),
 				}),
