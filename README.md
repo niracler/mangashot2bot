@@ -2,23 +2,56 @@
 
 A Telegram bot that sends manga screenshots.
 
-## preview
+## Preview
 
-<img width="2514" height="2454" alt="CleanShot 2026-02-24 at 15 28 42@2x" src="https://github.com/user-attachments/assets/b8af0245-3766-4a41-a8f4-ed0081eb54e4" />
+<img width="2514" height="2454" alt="CleanShot 2026-02-24 at 15 28 42@2x" src="https://github.com/user-attachments/assets/b8af0245-4347-4a41-a8f4-ed0081eb54e4" />
 
 ## Commands
 
 ```
-delete - Delete the mangashot through the ID or reply.
+start  - Show greeting and current Chat ID.
+delete - Delete a mangashot by ID or by replying to the uploaded / approved message.
 ```
 
-## Some commands development
+## Automated Apple Photos Draft Sync
+
+1. Apply the D1 migration for the draft review table:
 
 ```bash
-pnpm run deploy # Deploy the worker
-pnpm run wrangler tail # Get the logs
-pnpm run wrangler d1 execute manga --remote --command "SELECT * FROM mangashot ORDER BY created_at DESC LIMIT 10" # Get the last 10 results
-git diff | x chat "git commit message angular like in one line" # Generate git commit message
+pnpm run wrangler d1 execute manga --remote --file=migrations/0001_draft_mangashot.sql
+```
+
+2. Configure Worker secrets (get your Chat ID via `/start`):
+
+```bash
+pnpm run wrangler secret put INGEST_API_TOKEN
+pnpm run wrangler secret put OWNER_CHAT_ID
+```
+
+3. Deploy the Worker and configure local sync credentials in `~/.config/mangashot2bot/env` (`chmod 600`):
+
+```bash
+MANGASHOT_WORKER_URL=https://mangashot2bot.<your-subdomain>.workers.dev
+MANGASHOT_INGEST_TOKEN=<same-secret-as-worker>
+```
+
+4. Local sync helper (`scripts/photos_sync.py`, requires `uvx` + `magick`):
+
+```bash
+python3 scripts/photos_sync.py scan --days 7
+python3 scripts/photos_sync.py prepare --uuid <PHOTO_UUID> --crop 630,0,1000,585
+python3 scripts/photos_sync.py push --uuid <PHOTO_UUID> --title "台词"
+python3 scripts/photos_sync.py mark-skipped <UUID1> <UUID2>
+```
+
+## Development
+
+```bash
+pnpm test
+pnpm run typecheck
+pnpm run deploy
+pnpm run wrangler tail
+pnpm run wrangler d1 execute manga --remote --command "SELECT * FROM mangashot ORDER BY created_at DESC LIMIT 10"
 ```
 
 ## References
