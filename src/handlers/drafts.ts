@@ -106,8 +106,12 @@ function parseQuickTags(raw: string): string[] {
 
 async function deleteDraftObjects(bucket: R2Bucket, keys: Array<string | null | undefined>): Promise<void> {
 	const present = keys.filter((key): key is string => Boolean(key))
-	if (present.length > 0) {
+	if (present.length === 0) return
+	try {
 		await bucket.delete(present)
+	} catch (error) {
+		// Cleanup runs after commit; log so transient R2 delete failures never block Telegram confirmation.
+		console.error('Failed to delete temporary draft objects:', present, error)
 	}
 }
 
@@ -167,22 +171,32 @@ async function resolveExistingSourceUuid(env: Env, sourceUuid: string): Promise<
 	})
 }
 
-async function claimDraftForApproval(db: D1Database, draftId: string): Promise<DraftRow | null> {
-	return db
+const STALE_CLAIM_CONDITION = "(status = 'pending' OR (status LIKE 'approving:%' AND updated_at < datetime('now', '-2 minutes')))"
+
+async function claimDraftForApproval(
+	db: D1Database,
+	draftId: string
+): Promise<{ draft: DraftRow; claimStatus: string } | null> {
+	const claimStatus = `approving:${crypto.randomUUID().slice(0, 8)}`
+	const draft = await db
 		.prepare(
 			`UPDATE draft_mangashot
-			 SET status = 'approving'
-			 WHERE id = ?
-			   AND (status = 'pending' OR (status = 'approving' AND updated_at < datetime('now', '-2 minutes')))
+			 SET status = ?
+			 WHERE id = ? AND ${STALE_CLAIM_CONDITION}
 			 RETURNING *`
 		)
-		.bind(draftId)
+		.bind(claimStatus, draftId)
 		.first<DraftRow>()
+	if (!draft) {
+		return null
+	}
+	return { draft, claimStatus }
 }
 
 async function approveClaimedDraft(
 	env: Env,
 	draft: DraftRow,
+	claimStatus: string,
 	title: string,
 	caption: string,
 	useFullOverride?: boolean
@@ -225,13 +239,13 @@ async function approveClaimedDraft(
 		})
 		shotSaved = true
 
-		await env.DB.prepare("UPDATE draft_mangashot SET status = 'approved' WHERE id = ? AND status = 'approving'")
-			.bind(draft.id)
+		await env.DB.prepare("UPDATE draft_mangashot SET status = 'approved' WHERE id = ? AND status = ?")
+			.bind(draft.id, claimStatus)
 			.run()
 	} catch (error) {
 		if (!shotSaved) {
-			await env.DB.prepare("UPDATE draft_mangashot SET status = 'pending' WHERE id = ? AND status = 'approving'")
-				.bind(draft.id)
+			await env.DB.prepare("UPDATE draft_mangashot SET status = 'pending' WHERE id = ? AND status = ?")
+				.bind(draft.id, claimStatus)
 				.run()
 		}
 		throw error
@@ -410,7 +424,7 @@ export async function handleDraftCallback(ctx: Context, env: Env): Promise<void>
 		const idx = Number.parseInt(parts[3] ?? '', 10)
 		const variantOverride = parts[4] === '1' ? true : parts[4] === '0' ? false : undefined
 		const previewDraft = await env.DB.prepare(
-			"SELECT quick_tags FROM draft_mangashot WHERE id = ? AND (status = 'pending' OR (status = 'approving' AND updated_at < datetime('now', '-2 minutes')))"
+			`SELECT quick_tags FROM draft_mangashot WHERE id = ? AND ${STALE_CLAIM_CONDITION}`
 		)
 			.bind(draftId)
 			.first<{ quick_tags: string }>()
@@ -430,10 +444,10 @@ export async function handleDraftCallback(ctx: Context, env: Env): Promise<void>
 			return
 		}
 
-		const caption = `${claimed.suggested_title} #${tag}`
-		await approveClaimedDraft(env, claimed, claimed.suggested_title, caption, variantOverride)
+		const caption = `${claimed.draft.suggested_title} #${tag}`
+		await approveClaimedDraft(env, claimed.draft, claimed.claimStatus, claimed.draft.suggested_title, caption, variantOverride)
 		await ctx.editMessageCaption({
-			caption: `✅ 已入库\n${caption}\nID: ${claimed.id}`,
+			caption: `✅ 已入库\n${caption}\nID: ${claimed.draft.id}`,
 			reply_markup: { inline_keyboard: [] },
 		})
 		await ctx.answerCallbackQuery({ text: `已入库 #${tag}` })
@@ -494,7 +508,7 @@ export async function handleDraftCallback(ctx: Context, env: Env): Promise<void>
 
 	if (action === 'x') {
 		const claimed = await env.DB.prepare(
-			"UPDATE draft_mangashot SET status = 'skipped' WHERE id = ? AND status = 'pending' RETURNING *"
+			`UPDATE draft_mangashot SET status = 'skipped' WHERE id = ? AND ${STALE_CLAIM_CONDITION} RETURNING *`
 		)
 			.bind(draftId)
 			.first<DraftRow>()
@@ -525,7 +539,7 @@ export async function handleDraftReply(ctx: Context, env: Env): Promise<void> {
 	if (!isOwner(ctx, env)) return
 
 	const draft = await env.DB.prepare(
-		"SELECT * FROM draft_mangashot WHERE telegram_chat_id = ? AND telegram_message_id = ? AND (status = 'pending' OR (status = 'approving' AND updated_at < datetime('now', '-2 minutes')))"
+		`SELECT * FROM draft_mangashot WHERE telegram_chat_id = ? AND telegram_message_id = ? AND ${STALE_CLAIM_CONDITION}`
 	)
 		.bind(String(chatId), replyToId)
 		.first<DraftRow>()
@@ -551,14 +565,14 @@ export async function handleDraftReply(ctx: Context, env: Env): Promise<void> {
 		return
 	}
 
-	const finalTitle = customTitle || claimed.suggested_title
+	const finalTitle = customTitle || claimed.draft.suggested_title
 	const caption = `${finalTitle} #${tagPart}`
 
-	await approveClaimedDraft(env, claimed, finalTitle, caption)
+	await approveClaimedDraft(env, claimed.draft, claimed.claimStatus, finalTitle, caption)
 
 	await ctx.api.editMessageCaption(chatId, replyToId, {
-		caption: `✅ 已入库\n${caption}\nID: ${claimed.id}`,
+		caption: `✅ 已入库\n${caption}\nID: ${claimed.draft.id}`,
 		reply_markup: { inline_keyboard: [] },
 	})
-	await ctx.reply(`✅ 已入库：${caption}\nID: ${claimed.id}`)
+	await ctx.reply(`✅ 已入库：${caption}\nID: ${claimed.draft.id}`)
 }
