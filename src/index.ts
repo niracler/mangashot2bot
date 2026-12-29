@@ -7,6 +7,11 @@ import {
 	handleDraftIngest,
 	handleDraftReply,
 } from './handlers/drafts'
+import {
+	handleListMangas,
+	handleListMangashots,
+	handlePublicCorsPreflight,
+} from './handlers/publicApi'
 
 // Environment interface to hold required environment variables
 export interface Env {
@@ -41,6 +46,17 @@ function createBot(env: Env): Bot {
 export default {
 	async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
 		const url = new URL(request.url)
+
+		if (request.method === 'OPTIONS' && (url.pathname === '/api/mangas' || url.pathname === '/api/mangashots')) {
+			return handlePublicCorsPreflight()
+		}
+		if (request.method === 'GET' && url.pathname === '/api/mangas') {
+			return handleListMangas(env)
+		}
+		if (request.method === 'GET' && url.pathname === '/api/mangashots') {
+			return handleListMangashots(request, env)
+		}
+
 		const bot = createBot(env)
 
 		if (request.method === 'POST' && url.pathname === '/api/drafts') {

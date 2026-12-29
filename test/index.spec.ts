@@ -579,4 +579,58 @@ describe("mangashot2bot draft review and query flow", () => {
 		);
 		expect(spoofedRes.status).toBe(401);
 	});
+
+	it("serves /api/mangas and /api/mangashots with filtering, pagination, and positive totalPages on empty search", async () => {
+		const testEnv = makeEnv();
+		await testEnv.DB.prepare(
+			"INSERT INTO mangashot (id, title, manga_name, photo_url, thumbnail_url, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+		)
+			.bind("s1", "不行，我还是觉得你很下头", "迷宫干", "https://mangashot.niracler.com/s1.jpeg", "https://mangashot.niracler.com/s1.th.jpeg", "2026-12-20 10:00:00")
+			.run();
+		await testEnv.DB.prepare(
+			"INSERT INTO mangashot (id, title, manga_name, photo_url, thumbnail_url, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+		)
+			.bind("s2", "这里一个正常人都没有！", "迷宫干", "https://mangashot.niracler.com/s2.jpeg", "https://mangashot.niracler.com/s2.th.jpeg", "2026-12-21 10:00:00")
+			.run();
+		await testEnv.DB.prepare(
+			"INSERT INTO mangashot (id, title, manga_name, photo_url, thumbnail_url, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+		)
+			.bind("s3", "一起睡！", "入间同学入魔了", "https://mangashot.niracler.com/s3.jpeg", "https://mangashot.niracler.com/s3.th.jpeg", "2026-12-22 10:00:00")
+			.run();
+
+		const mangasRes = await callWorker(new Request("https://bot.example/api/mangas"), testEnv);
+		expect(mangasRes.status).toBe(200);
+		expect(await mangasRes.json()).toEqual({
+			data: [
+				{ manga_name: "迷宫干", count: 2 },
+				{ manga_name: "入间同学入魔了", count: 1 },
+			],
+		});
+
+		const filteredRes = await callWorker(
+			new Request("https://bot.example/api/mangashots?page=1&manga_name=%E8%BF%B7%E5%AE%AB%E5%B9%B2&title=%E6%AD%A3%E5%B8%B8%E4%BA%BA"),
+			testEnv
+		);
+		expect(filteredRes.status).toBe(200);
+		const filtered = (await filteredRes.json()) as {
+			data: Array<{ id: string; title: string; manga_name: string; caption: string }>;
+			pagination: { page: number; pageSize: number; total: number; totalPages: number };
+		};
+		expect(filtered.pagination).toEqual({ page: 1, pageSize: 20, total: 1, totalPages: 1 });
+		expect(filtered.data.map((item) => item.id)).toEqual(["s2"]);
+		expect(filtered.data[0].caption).toBe("这里一个正常人都没有！  #迷宫干");
+
+		const emptyRes = await callWorker(
+			new Request("https://bot.example/api/mangashots?page=1&title=%E4%B8%8D%E5%AD%98%E5%9C%A8%E7%9A%84%E5%8F%B0%E8%AF%8D"),
+			testEnv
+		);
+		expect(emptyRes.status).toBe(200);
+		const emptyBody = (await emptyRes.json()) as {
+			data: unknown[];
+			pagination: { total: number; totalPages: number };
+		};
+		expect(emptyBody.data).toEqual([]);
+		expect(emptyBody.pagination.total).toBe(0);
+		expect(emptyBody.pagination.totalPages).toBe(1);
+	});
 });
