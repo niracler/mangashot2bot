@@ -455,6 +455,7 @@ def cmd_push(args: argparse.Namespace) -> None:
         headers={
             "Authorization": f"Bearer {token}",
             "Content-Type": content_type,
+            "User-Agent": "mangashot2bot-sync/1.0",
         },
         method="POST",
     )

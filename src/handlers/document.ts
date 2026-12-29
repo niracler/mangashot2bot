@@ -22,6 +22,11 @@ export async function handleDocument(ctx: Context, env: Env) {
     }
 
     const title = extractTitle(caption)
+    const mangaName = extractMangaName(caption)
+    if (!title || !mangaName) {
+        await ctx.reply('请给我一个标题和漫画名哦~ 格式要是："标题 #漫画名" 呐~ (๑•̀ᴗ-๑)')
+        return
+    }
 
     try {
         // Fetch URLs for the document and its thumbnail
@@ -49,9 +54,9 @@ export async function handleDocument(ctx: Context, env: Env) {
         const isUpdate = await saveShot(env.DB, env.MANGA_LIST, {
             id: file_unique_id,
             title,
+            mangaName,
             photoUrl,
             thumbnailUrl: r2ThumbnailUrl,
-            caption,
         })
         if (isUpdate) {
             await ctx.reply(telegramifyMarkdown(`嘻嘻~ 已更新图片信息啦！(≧▽≦) ID: \`${file_unique_id}\``, 'escape'),
@@ -72,6 +77,12 @@ export async function handleDocument(ctx: Context, env: Env) {
 // Function to extract title from caption
 function extractTitle(caption: string) {
     return caption.split('#')[0].trim()
+}
+
+// Function to extract manga name from caption
+function extractMangaName(caption: string) {
+    const hashIndex = caption.indexOf('#')
+    return hashIndex === -1 ? '' : caption.slice(hashIndex + 1).trim().replace(/^#+/, '').trim()
 }
 
 // Helper function to get file extension from MIME type

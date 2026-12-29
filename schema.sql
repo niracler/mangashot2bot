@@ -1,9 +1,9 @@
 CREATE TABLE IF NOT EXISTS mangashot (
   id VARCHAR(255) PRIMARY KEY,
   title TEXT NOT NULL,
+  manga_name TEXT NOT NULL,
   photo_url TEXT NOT NULL,
   thumbnail_url TEXT NOT NULL,
-  caption TEXT,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

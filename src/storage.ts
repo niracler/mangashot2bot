@@ -4,9 +4,9 @@ export const MANGA_LIST_CACHE_KEY = 'manga_list_cache'
 export interface ShotRecord {
 	id: string
 	title: string
+	mangaName: string
 	photoUrl: string
 	thumbnailUrl: string
-	caption: string
 }
 
 export function buildPublicUrls(id: string, ext: string) {
@@ -18,6 +18,10 @@ export function buildPublicUrls(id: string, ext: string) {
 
 export function buildPublicUrl(key: string): string {
 	return `${R2_PUBLIC_BASE}/${key}`
+}
+
+export function formatShotCaption(title: string, mangaName: string): string {
+	return mangaName ? `${title}  #${mangaName}` : title
 }
 
 export async function clearMangaListCache(mangaListKV: KVNamespace): Promise<void> {
@@ -41,13 +45,13 @@ export async function saveShot(
 
 	if (existing) {
 		await db
-			.prepare('UPDATE mangashot SET title = ?, photo_url = ?, thumbnail_url = ?, caption = ? WHERE id = ?')
-			.bind(shot.title, shot.photoUrl, shot.thumbnailUrl, shot.caption, shot.id)
+			.prepare('UPDATE mangashot SET title = ?, manga_name = ?, photo_url = ?, thumbnail_url = ? WHERE id = ?')
+			.bind(shot.title, shot.mangaName, shot.photoUrl, shot.thumbnailUrl, shot.id)
 			.run()
 	} else {
 		await db
-			.prepare('INSERT INTO mangashot (title, photo_url, thumbnail_url, caption, id) VALUES (?, ?, ?, ?, ?)')
-			.bind(shot.title, shot.photoUrl, shot.thumbnailUrl, shot.caption, shot.id)
+			.prepare('INSERT INTO mangashot (title, manga_name, photo_url, thumbnail_url, id) VALUES (?, ?, ?, ?, ?)')
+			.bind(shot.title, shot.mangaName, shot.photoUrl, shot.thumbnailUrl, shot.id)
 			.run()
 	}
 
@@ -66,22 +70,11 @@ export async function deleteShot(
 
 export async function listRecentTags(db: D1Database, limit = 4): Promise<string[]> {
 	const rows = await db
-		.prepare("SELECT caption FROM mangashot WHERE caption LIKE '%#%' ORDER BY updated_at DESC LIMIT 60")
-		.all<{ caption: string | null }>()
+		.prepare(
+			"SELECT manga_name FROM mangashot WHERE manga_name != '' GROUP BY manga_name ORDER BY MAX(updated_at) DESC LIMIT ?"
+		)
+		.bind(limit)
+		.all<{ manga_name: string }>()
 
-	const tags: string[] = []
-	const seen = new Set<string>()
-	for (const row of rows.results) {
-		if (!row.caption) continue
-		for (const match of row.caption.matchAll(/#([^\s#]+)/g)) {
-			const tag = match[1].trim()
-			if (!tag || seen.has(tag)) continue
-			seen.add(tag)
-			tags.push(tag)
-			if (tags.length >= limit) {
-				return tags
-			}
-		}
-	}
-	return tags
+	return rows.results.map((row) => row.manga_name.trim()).filter(Boolean)
 }
